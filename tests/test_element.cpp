@@ -383,6 +383,73 @@ BOOST_FIXTURE_TEST_CASE(SendEventThrowsOnNullptr, ElementTest)
   BOOST_CHECK_THROW(identity->sendEvent(nullptr), std::invalid_argument);
 }
 
+BOOST_FIXTURE_TEST_CASE(RequestAndReleasePad, ElementTest)
+{
+  const auto tee{ElementFactory::makeElement("tee", "test_tee")};
+
+  const auto pad{tee->requestPad("src_%u")};
+  BOOST_REQUIRE(pad);
+  BOOST_CHECK_EQUAL(GST_PAD_NAME(pad.get()), std::string{"src_0"});
+  BOOST_CHECK_EQUAL(tee->getSrcPads().size(), 1);
+
+  tee->releaseRequestPad(pad);
+  BOOST_CHECK(tee->getSrcPads().empty());
+  // the element dropped its reference, the caller's one keeps the pad alive
+  BOOST_CHECK(GST_PAD_PARENT(pad.get()) == nullptr);
+  BOOST_CHECK_EQUAL(GST_OBJECT_REFCOUNT_VALUE(pad.get()), 1);
+  // released twice: the pad no longer belongs to the element
+  BOOST_CHECK_THROW(tee->releaseRequestPad(pad), std::invalid_argument);
+}
+
+BOOST_FIXTURE_TEST_CASE(RequestPadByConcreteName, ElementTest)
+{
+  const auto tee{ElementFactory::makeElement("tee", "test_tee")};
+
+  const auto pad{tee->requestPad("src_3")};
+  BOOST_REQUIRE(pad);
+  BOOST_CHECK_EQUAL(GST_PAD_NAME(pad.get()), std::string{"src_3"});
+
+  tee->releaseRequestPad(pad);
+}
+
+BOOST_FIXTURE_TEST_CASE(RequestPadThrowsForUnknownTemplate, ElementTest)
+{
+  const auto tee{ElementFactory::makeElement("tee", "test_tee")};
+
+  BOOST_CHECK_THROW((void)tee->requestPad("does_not_exist"), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(RequestPadThrowsWithoutRequestTemplates, ElementTest)
+{
+  const auto identity{ElementFactory::makeElement("identity", "test_identity")};
+
+  BOOST_CHECK_THROW((void)identity->requestPad("src_%u"), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(RequestPadThrowsIfNameIsTaken, ElementTest)
+{
+  const auto tee{ElementFactory::makeElement("tee", "test_tee")};
+  const auto pad{tee->requestPad("src_0")};
+
+  BOOST_CHECK_THROW((void)tee->requestPad("src_0"), std::invalid_argument);
+  BOOST_CHECK_THROW((void)tee->requestPad("sink"), std::invalid_argument);
+
+  tee->releaseRequestPad(pad);
+}
+
+BOOST_FIXTURE_TEST_CASE(ReleaseRequestPadRejectsOtherPads, ElementTest)
+{
+  const auto tee{ElementFactory::makeElement("tee", "test_tee")};
+  const auto otherTee{ElementFactory::makeElement("tee", "other_tee")};
+  const auto otherPad{otherTee->requestPad("src_%u")};
+
+  BOOST_CHECK_THROW(tee->releaseRequestPad(nullptr), std::invalid_argument);
+  BOOST_CHECK_THROW(tee->releaseRequestPad(otherPad), std::invalid_argument);
+  BOOST_CHECK_THROW(tee->releaseRequestPad(tee->getStaticPad("sink")), std::invalid_argument);
+
+  otherTee->releaseRequestPad(otherPad);
+}
+
 BOOST_FIXTURE_TEST_CASE(GetPads, ElementTest)
 {
   auto element =
