@@ -8,7 +8,11 @@ BOOST_TEST_GLOBAL_FIXTURE(FatalGlibCriticals);
 
 #include <gst/gst.h>
 
+#include <algorithm>
+#include <memory>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 using namespace dh::gst;
 
@@ -153,6 +157,131 @@ BOOST_FIXTURE_TEST_CASE(GetElementByNameRecurseUp, BinTest)
 
   // find not existing
   BOOST_CHECK(!bin1->getElementByNameRecurseUp("DoesNotExist"));
+}
+
+/**
+ * @brief The sorted names of the elements, the order of the Bin functions is unspecified.
+ */
+std::vector<std::string> sortedNames(const std::vector<std::shared_ptr<Element>>& elements)
+{
+  std::vector<std::string> names;
+  names.reserve(elements.size());
+  for (const auto& element : elements)
+  {
+    names.push_back(element->getName());
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+std::shared_ptr<Element> makeElement(const std::string& factoryName, const std::string& name)
+{
+  return Element::create(
+    gst_element_factory_make(factoryName.c_str(), name.c_str()),
+    TransferType::floating
+  );
+}
+
+BOOST_FIXTURE_TEST_CASE(GetElementsReturnsDirectChildren, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+  const auto childBin{Bin::create("childBin")};
+  const auto source{makeElement("fakesrc", "source")};
+  const auto nestedSink{makeElement("fakesink", "nestedSink")};
+  childBin->addElement(*nestedSink);
+  bin->addElement(*source);
+  bin->addElement(*childBin);
+
+  const GstElementSPtr sourceGstElement{source->getGstElement()};
+  const auto refCount{
+    [&sourceGstElement]() -> int
+    {
+      return GST_OBJECT_REFCOUNT_VALUE(sourceGstElement.get());
+    }
+  };
+  const int baseline{refCount()};
+  {
+    const auto elements{bin->getElements()};
+    BOOST_CHECK((sortedNames(elements) == std::vector<std::string>{"childBin", "source"}));
+    // the returned Element holds its own reference
+    BOOST_CHECK_EQUAL(refCount(), baseline + 1);
+  }
+  BOOST_CHECK_EQUAL(refCount(), baseline); // released again, no leak
+}
+
+BOOST_FIXTURE_TEST_CASE(GetElementsOfEmptyBin, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+
+  BOOST_CHECK(bin->getElements().empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(GetElementByInterfaceRecurses, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+  const auto childBin{Bin::create("childBin")};
+  const auto source{makeElement("fakesrc", "source")};
+  const auto nestedSink{makeElement("filesink", "nestedSink")};
+  childBin->addElement(*nestedSink);
+  bin->addElement(*source);
+  bin->addElement(*childBin);
+
+  const auto found{bin->getElementByInterface(GST_TYPE_URI_HANDLER)};
+  BOOST_REQUIRE(found);
+  BOOST_CHECK_EQUAL(found->getGstElement(), nestedSink->getGstElement());
+}
+
+BOOST_FIXTURE_TEST_CASE(GetElementByInterfaceReturnsNullptrIfNoneMatches, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+  bin->addElement(*makeElement("fakesrc", "source"));
+
+  BOOST_CHECK(!bin->getElementByInterface(GST_TYPE_URI_HANDLER));
+}
+
+BOOST_FIXTURE_TEST_CASE(GetAllElementsByInterfaceRecurses, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+  const auto childBin{Bin::create("childBin")};
+  childBin->addElement(*makeElement("filesink", "nestedSink"));
+  bin->addElement(*makeElement("filesrc", "source"));
+  bin->addElement(*makeElement("fakesink", "sink"));
+  bin->addElement(*childBin);
+
+  const auto elements{bin->getAllElementsByInterface(GST_TYPE_URI_HANDLER)};
+  BOOST_CHECK((sortedNames(elements) == std::vector<std::string>{"nestedSink", "source"}));
+}
+
+BOOST_FIXTURE_TEST_CASE(GetAllElementsByInterfaceReturnsEmptyIfNoneMatches, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+  bin->addElement(*makeElement("fakesrc", "source"));
+
+  BOOST_CHECK(bin->getAllElementsByInterface(GST_TYPE_URI_HANDLER).empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(ByInterfaceRejectsOtherTypes, BinTest)
+{
+  const auto bin{Bin::create("bin1")};
+
+  BOOST_CHECK_THROW((void)bin->getElementByInterface(GST_TYPE_ELEMENT), std::invalid_argument);
+  BOOST_CHECK_THROW((void)bin->getAllElementsByInterface(G_TYPE_INT), std::invalid_argument);
+  // g_type_name has no name for it
+  BOOST_CHECK_THROW((void)bin->getElementByInterface(G_TYPE_INVALID), std::invalid_argument);
+}
+
+BOOST_FIXTURE_TEST_CASE(ByInterfaceExcludesTheBinItself, BinTest)
+{
+  // every bin implements GstChildProxy
+  const auto bin{Bin::create("bin1")};
+  const auto childBin{Bin::create("childBin")};
+  bin->addElement(*childBin);
+
+  const auto elements{bin->getAllElementsByInterface(GST_TYPE_CHILD_PROXY)};
+  BOOST_CHECK((sortedNames(elements) == std::vector<std::string>{"childBin"}));
+  const auto found{bin->getElementByInterface(GST_TYPE_CHILD_PROXY)};
+  BOOST_REQUIRE(found);
+  BOOST_CHECK_EQUAL(found->getGstElement(), childBin->getGstElement());
 }
 
 BOOST_FIXTURE_TEST_CASE(FromDescriptionValidPipeline, BinTest)

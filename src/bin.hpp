@@ -25,6 +25,8 @@
 #include "sharedptrs.hpp"
 
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace dh::gst
 {
@@ -101,6 +103,34 @@ public:
    *         name.
    */
   [[nodiscard]] std::shared_ptr<Element> getElementByNameRecurseUp(const std::string& name);
+
+  /**
+   * @brief Gets the direct children of the bin, without recursing into child bins.
+   * @return The children in unspecified order, empty if there are none. Each one is referenced, so
+   * it stays valid even if it is removed from the bin.
+   * @throws std::runtime_error if the children cannot be iterated.
+   */
+  [[nodiscard]] std::vector<std::shared_ptr<Element>> getElements();
+
+  /**
+   * @brief Finds an element that implements an interface, e.g. GST_TYPE_VIDEO_OVERLAY. This
+   * function recurses into child bins, the bin itself is not included.
+   * @param interfaceType The GType of the interface.
+   * @return One of the matching elements, or nullptr if no element implements the interface.
+   * @throws std::invalid_argument if interfaceType is not an interface type.
+   */
+  [[nodiscard]] std::shared_ptr<Element> getElementByInterface(GType interfaceType);
+
+  /**
+   * @brief Finds all elements that implement an interface. This function recurses into child bins,
+   * the bin itself is not included.
+   * @param interfaceType The GType of the interface.
+   * @return The matching elements in unspecified order, empty if there are none.
+   * @throws std::invalid_argument if interfaceType is not an interface type.
+   * @throws std::runtime_error if the elements cannot be iterated.
+   */
+  [[nodiscard]] std::vector<std::shared_ptr<Element>>
+  getAllElementsByInterface(GType interfaceType);
 
   /**
    * @brief Removes an element from the bin.
