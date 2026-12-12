@@ -29,9 +29,72 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace dh::gst
 {
+
+namespace
+{
+
+using GstIteratorUPtr = std::unique_ptr<GstIterator, decltype(&gst_iterator_free)>;
+
+/**
+ * @brief Collects the elements of a GstIterator over elements.
+ * Starts over if the bin changes during the iteration, as GST_ITERATOR_RESYNC requires.
+ * @throws std::runtime_error if the iteration fails.
+ */
+std::vector<std::shared_ptr<Element>>
+collectElements(GstIterator& iterator, const std::string& binName)
+{
+  std::vector<std::shared_ptr<Element>> elements;
+  GValue item G_VALUE_INIT;
+  while (true)
+  {
+    switch (gst_iterator_next(&iterator, &item))
+    {
+      case GST_ITERATOR_OK:
+      {
+        // take our own reference, the GValue keeps it only until the next call
+        const GstElementSPtr element{
+          makeGstSharedPtr(static_cast<GstElement*>(g_value_dup_object(&item)), TransferType::full)
+        };
+        g_value_reset(&item);
+        elements.push_back(Element::create(element));
+        break;
+      }
+      case GST_ITERATOR_RESYNC:
+        gst_iterator_resync(&iterator);
+        elements.clear();
+        break;
+      case GST_ITERATOR_DONE:
+        g_value_unset(&item);
+        return elements;
+      case GST_ITERATOR_ERROR:
+        g_value_unset(&item);
+        throw std::runtime_error("Failed to iterate the elements of bin " + binName);
+    }
+  }
+}
+
+/**
+ * @brief Checks the GType argument of the ByInterface functions.
+ * @throws std::invalid_argument if type is not an interface type, GStreamer only logs a critical.
+ */
+void requireInterfaceType(GType type, const std::string& functionName)
+{
+  if (!G_TYPE_IS_INTERFACE(type))
+  {
+    // g_type_name returns nullptr e.g. for G_TYPE_INVALID
+    const char* typeName{g_type_name(type)};
+    const std::string typeDescription{typeName ? typeName : "GType " + std::to_string(type)};
+    throw std::invalid_argument(
+      functionName + ": " + typeDescription + " is not an interface type"
+    );
+  }
+}
+
+} // namespace
 
 Bin::Bin(const GstBinSPtr& gstBin)
   : Element(GST_ELEMENT_CAST(gstBin.get()), TransferType::none)
@@ -133,6 +196,38 @@ std::shared_ptr<Element> Bin::getElementByNameRecurseUp(const std::string& name)
   }
 
   return Element::create(gstElement, TransferType::full);
+}
+
+std::vector<std::shared_ptr<Element>> Bin::getElements()
+{
+  // gst_bin_iterate_elements: transfer full
+  const GstIteratorUPtr iterator{gst_bin_iterate_elements(getRawGstBin()), &gst_iterator_free};
+  return collectElements(*iterator, getName());
+}
+
+std::shared_ptr<Element> Bin::getElementByInterface(GType interfaceType)
+{
+  requireInterfaceType(interfaceType, "getElementByInterface");
+  // gst_bin_get_by_interface: transfer full, nullable
+  const GstElementSPtr gstElement{
+    makeGstSharedPtr(gst_bin_get_by_interface(getRawGstBin(), interfaceType), TransferType::full)
+  };
+  if (!gstElement)
+  {
+    return nullptr;
+  }
+  return Element::create(gstElement);
+}
+
+std::vector<std::shared_ptr<Element>> Bin::getAllElementsByInterface(GType interfaceType)
+{
+  requireInterfaceType(interfaceType, "getAllElementsByInterface");
+  // gst_bin_iterate_all_by_interface: transfer full
+  const GstIteratorUPtr iterator{
+    gst_bin_iterate_all_by_interface(getRawGstBin(), interfaceType),
+    &gst_iterator_free
+  };
+  return collectElements(*iterator, getName());
 }
 
 void Bin::removeElement(GstElement& element)
