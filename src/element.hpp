@@ -164,6 +164,38 @@ public:
   Element& link(Element& other);
 
   /**
+   * @brief Links this element with another element, restricted to the given caps.
+   * GStreamer inserts a capsfilter element into the parent bin of this element, so unlink() does
+   * not undo the link.
+   * @param other The Element to link with.
+   * @param caps The caps the link is restricted to.
+   * @return Reference to the other Element for chaining.
+   * @throws std::invalid_argument if caps is nullptr.
+   * @throws std::logic_error if this element is not in a bin, or the elements are not in the same
+   *         top-level bin.
+   * @throws std::runtime_error if the elements cannot be linked with these caps. A request pad of
+   *         either element that GStreamer obtained for the link may stay requested then; release
+   *         it with releaseRequestPad().
+   */
+  Element& linkFiltered(Element& other, const GstCapsSPtr& caps);
+
+  /**
+   * @brief Links a pad of this element with a pad of another element.
+   * A pad requested through a template name stays with its element after unlinking; release it
+   * with releaseRequestPad(). To link any compatible pads, use link().
+   * @param srcPadName The name of the source pad of this element. A request pad template name like
+   * "src_%u" requests a new pad.
+   * @param other The Element to link with.
+   * @param sinkPadName The name of the sink pad of the other element, a request pad template name
+   * works as for srcPadName.
+   * @return Reference to the other Element for chaining.
+   * @throws std::logic_error if the elements are not in the same top-level bin. Two elements
+   *         without a bin can be linked.
+   * @throws std::runtime_error if the pads cannot be linked.
+   */
+  Element& linkPads(const std::string& srcPadName, Element& other, const std::string& sinkPadName);
+
+  /**
    * @brief Retrieves the factory that was used to create this element.
    * @return the factory name or empty string if element has not been registered (static element).
    */

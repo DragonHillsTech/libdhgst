@@ -95,6 +95,25 @@ bool endOfStreamWouldDeadlock(GstElement& element, const Element::StateQuery& st
   return !live && pausedOrChanging;
 }
 
+/**
+ * @brief The outermost bin that contains the object, nullptr if the object has no parent.
+ */
+GstObjectSPtr getRootBin(GstObject& object)
+{
+  // gst_object_get_parent: transfer full, nullable
+  GstObjectSPtr root{makeGstSharedPtr(gst_object_get_parent(&object), TransferType::full)};
+  while (root)
+  {
+    GstObjectSPtr parent{makeGstSharedPtr(gst_object_get_parent(root.get()), TransferType::full)};
+    if (!parent)
+    {
+      break;
+    }
+    root = std::move(parent);
+  }
+  return root;
+}
+
 } // namespace
 
 Element::Element(GstElement* gstElement, TransferType transferType)
@@ -240,6 +259,65 @@ Element& Element::link(Element& other)
     throw std::runtime_error(errorMessage);
   }
 
+  return other;
+}
+
+Element& Element::linkFiltered(Element& other, const GstCapsSPtr& caps)
+{
+  if (!caps)
+  {
+    throw std::invalid_argument("linkFiltered: caps must not be nullptr");
+  }
+  // gst_element_link_filtered adds a capsfilter to the parent bin of this element. Without a bin
+  // it logs a critical and leaks the capsfilter, without a common bin with other it logs a warning.
+  const GstObjectSPtr root{getRootBin(*GST_OBJECT(getRawGstElement()))};
+  if (!root)
+  {
+    throw std::logic_error("linkFiltered: element " + getName() + " is not in a bin");
+  }
+  if (root != getRootBin(*GST_OBJECT(other.getRawGstElement())))
+  {
+    throw std::logic_error(
+      "linkFiltered: elements " + getName() + " and " + other.getName() + " are not in the same bin"
+    );
+  }
+  if (!gst_element_link_filtered(getRawGstElement(), other.getRawGstElement(), caps.get()))
+  {
+    const std::unique_ptr<gchar, decltype(&g_free)> capsString{
+      gst_caps_to_string(caps.get()),
+      &g_free
+    };
+    throw std::runtime_error(
+      "Failed to link GstElements with filter caps " + std::string{capsString.get()} + ": "
+      + getName() + " -> " + other.getName()
+    );
+  }
+  return other;
+}
+
+Element&
+Element::linkPads(const std::string& srcPadName, Element& other, const std::string& sinkPadName)
+{
+  // gst_element_link_pads logs a warning for elements without a common ancestor
+  if (getRootBin(*GST_OBJECT(getRawGstElement()))
+      != getRootBin(*GST_OBJECT(other.getRawGstElement())))
+  {
+    throw std::logic_error(
+      "linkPads: elements " + getName() + " and " + other.getName() + " are not in the same bin"
+    );
+  }
+  if (!gst_element_link_pads(
+        getRawGstElement(),
+        srcPadName.c_str(),
+        other.getRawGstElement(),
+        sinkPadName.c_str()
+      ))
+  {
+    throw std::runtime_error(
+      "Failed to link pads: " + getName() + "." + srcPadName + " -> " + other.getName() + "."
+      + sinkPadName
+    );
+  }
   return other;
 }
 

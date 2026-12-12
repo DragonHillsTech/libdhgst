@@ -1,5 +1,6 @@
 /* -*- Mode: C++; indent-tabs-mode: nil; c-basic-offset: 2; tab-width: 2 -*-  */
 #include "appsrc.hpp"
+#include "bin.hpp"
 #include "bus.hpp"
 #include "element.hpp"
 #include "elementfactory.hpp"
@@ -619,6 +620,185 @@ BOOST_FIXTURE_TEST_CASE(LinkReturnsOtherForChaining, ElementTest)
 
   // linking twice fails and is reported
   BOOST_CHECK_THROW(source->link(*identity), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkFilteredInsertsCapsfilter, ElementTest)
+{
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  pipeline->addElement(*source);
+  pipeline->addElement(*sink);
+  const GstCapsSPtr caps{makeGstSharedPtr(gst_caps_from_string("video/x-raw"), TransferType::full)};
+
+  Element& last{source->linkFiltered(*sink, caps)};
+  BOOST_CHECK_EQUAL(&last, sink.get());
+
+  // fakesrc -> capsfilter -> fakesink
+  const GstPadSPtr sourcePeer{
+    makeGstSharedPtr(gst_pad_get_peer(source->getStaticPad("src").get()), TransferType::full)
+  };
+  BOOST_REQUIRE(sourcePeer);
+  GstElement* capsfilter{GST_PAD_PARENT(sourcePeer.get())};
+  BOOST_REQUIRE(capsfilter);
+  BOOST_CHECK_EQUAL(
+    gst_plugin_feature_get_name(gst_element_get_factory(capsfilter)),
+    std::string{"capsfilter"}
+  );
+  GstCaps* rawFilterCaps{nullptr};
+  g_object_get(capsfilter, "caps", &rawFilterCaps, nullptr);
+  const GstCapsSPtr filterCaps{makeGstSharedPtr(rawFilterCaps, TransferType::full)};
+  BOOST_CHECK(gst_caps_is_equal(filterCaps.get(), caps.get()));
+  const GstPadSPtr sinkPeer{
+    makeGstSharedPtr(gst_pad_get_peer(sink->getStaticPad("sink").get()), TransferType::full)
+  };
+  BOOST_REQUIRE(sinkPeer);
+  BOOST_CHECK(GST_PAD_PARENT(sinkPeer.get()) == capsfilter);
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkFilteredThrowsForIncompatibleCaps, ElementTest)
+{
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto source{ElementFactory::makeElement("audiotestsrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  pipeline->addElement(*source);
+  pipeline->addElement(*sink);
+  const GstCapsSPtr caps{makeGstSharedPtr(gst_caps_from_string("video/x-raw"), TransferType::full)};
+
+  BOOST_CHECK_THROW(source->linkFiltered(*sink, caps), std::runtime_error);
+  BOOST_CHECK(!gst_pad_is_linked(source->getStaticPad("src").get()));
+  BOOST_CHECK(!gst_pad_is_linked(sink->getStaticPad("sink").get()));
+  // the capsfilter is removed again
+  BOOST_CHECK_EQUAL(GST_BIN_NUMCHILDREN(GST_BIN(pipeline->getGstObject().get())), 2);
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkFilteredThrowsIfSinkRejectsCaps, ElementTest)
+{
+  // fakesrc -> capsfilter succeeds, capsfilter -> audioconvert fails
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("audioconvert", "test_sink")};
+  pipeline->addElement(*source);
+  pipeline->addElement(*sink);
+  const GstCapsSPtr caps{makeGstSharedPtr(gst_caps_from_string("video/x-raw"), TransferType::full)};
+
+  BOOST_CHECK_THROW(source->linkFiltered(*sink, caps), std::runtime_error);
+  BOOST_CHECK(!gst_pad_is_linked(source->getStaticPad("src").get()));
+  BOOST_CHECK_EQUAL(GST_BIN_NUMCHILDREN(GST_BIN(pipeline->getGstObject().get())), 2);
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkFilteredThrowsOnNullptr, ElementTest)
+{
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  pipeline->addElement(*source);
+  pipeline->addElement(*sink);
+
+  BOOST_CHECK_THROW(source->linkFiltered(*sink, nullptr), std::invalid_argument);
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkFilteredRequiresCommonBin, ElementTest)
+{
+  // std::invalid_argument is a std::logic_error too, but would point to the wrong check
+  const auto isOnlyLogicError{
+    [](const std::logic_error& error) -> bool
+    {
+      return dynamic_cast<const std::invalid_argument*>(&error) == nullptr;
+    }
+  };
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto otherPipeline{Pipeline::create("other_pipeline")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  const GstCapsSPtr caps{makeGstSharedPtr(gst_caps_from_string("video/x-raw"), TransferType::full)};
+
+  // neither element in a bin
+  BOOST_CHECK_EXCEPTION(source->linkFiltered(*sink, caps), std::logic_error, isOnlyLogicError);
+
+  // only the source in a bin
+  pipeline->addElement(*source);
+  BOOST_CHECK_EXCEPTION(source->linkFiltered(*sink, caps), std::logic_error, isOnlyLogicError);
+
+  // in different bins
+  otherPipeline->addElement(*sink);
+  BOOST_CHECK_EXCEPTION(source->linkFiltered(*sink, caps), std::logic_error, isOnlyLogicError);
+  BOOST_CHECK(!gst_pad_is_linked(source->getStaticPad("src").get()));
+  BOOST_CHECK_EQUAL(GST_BIN_NUMCHILDREN(GST_BIN(pipeline->getGstObject().get())), 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkFilteredAcrossNestedBins, ElementTest)
+{
+  // a common ancestor is enough, GStreamer creates ghost pads
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto bin{Bin::create("test_bin")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  bin->addElement(*source);
+  pipeline->addElement(*bin);
+  pipeline->addElement(*sink);
+  const GstCapsSPtr caps{makeGstSharedPtr(gst_caps_from_string("video/x-raw"), TransferType::full)};
+
+  BOOST_CHECK_NO_THROW(source->linkFiltered(*sink, caps));
+  BOOST_CHECK(gst_pad_is_linked(sink->getStaticPad("sink").get()));
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkPads, ElementTest)
+{
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto tee{ElementFactory::makeElement("tee", "test_tee")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+
+  Element& last{source->linkPads("src", *tee, "sink").linkPads("src_%u", *sink, "sink")};
+  BOOST_CHECK_EQUAL(&last, sink.get());
+
+  BOOST_CHECK(gst_pad_is_linked(source->getStaticPad("src").get()));
+  // the request pad template created a new pad
+  const auto teeSrcPads{tee->getSrcPads()};
+  BOOST_REQUIRE_EQUAL(teeSrcPads.size(), 1);
+  BOOST_CHECK_EQUAL(GST_PAD_NAME(teeSrcPads.front().get()), std::string{"src_0"});
+  BOOST_CHECK(gst_pad_is_linked(sink->getStaticPad("sink").get()));
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkPadsThrowsForUnknownPads, ElementTest)
+{
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+
+  BOOST_CHECK_THROW(source->linkPads("does_not_exist", *sink, "sink"), std::runtime_error);
+  BOOST_CHECK_THROW(source->linkPads("src", *sink, "does_not_exist"), std::runtime_error);
+  BOOST_CHECK(!gst_pad_is_linked(source->getStaticPad("src").get()));
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkPadsRequiresCommonBin, ElementTest)
+{
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto otherPipeline{Pipeline::create("other_pipeline")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+
+  // only the source in a bin
+  pipeline->addElement(*source);
+  BOOST_CHECK_THROW(source->linkPads("src", *sink, "sink"), std::logic_error);
+
+  // in different bins
+  otherPipeline->addElement(*sink);
+  BOOST_CHECK_THROW(source->linkPads("src", *sink, "sink"), std::logic_error);
+  BOOST_CHECK(!gst_pad_is_linked(source->getStaticPad("src").get()));
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkPadsAcrossNestedBins, ElementTest)
+{
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto bin{Bin::create("test_bin")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  bin->addElement(*source);
+  pipeline->addElement(*bin);
+  pipeline->addElement(*sink);
+
+  BOOST_CHECK_NO_THROW(source->linkPads("src", *sink, "sink"));
+  BOOST_CHECK(gst_pad_is_linked(sink->getStaticPad("sink").get()));
 }
 
 BOOST_FIXTURE_TEST_CASE(SetName, ElementTest)
