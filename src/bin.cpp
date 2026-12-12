@@ -243,6 +243,36 @@ void Bin::removeElement(Element& element)
   removeElement(*element.getGstElement());
 }
 
+// Without the debug system, GStreamer has no gst_debug_bin_to_dot_data, and with
+// GST_REMOVE_DISABLED also no gst_debug_bin_to_dot_file
+#ifdef GST_DISABLE_GST_DEBUG
+std::string Bin::getDotData(GstDebugGraphDetails /*details*/)
+{
+  throw std::runtime_error(
+    "Cannot describe bin " + getName() + ": GStreamer was built without its debug system"
+  );
+}
+
+void Bin::dumpDotFile(const std::string& /*name*/, GstDebugGraphDetails /*details*/)
+{
+}
+#else
+std::string Bin::getDotData(GstDebugGraphDetails details)
+{
+  // gst_debug_bin_to_dot_data: transfer full
+  const std::unique_ptr<gchar, decltype(&g_free)> data{
+    gst_debug_bin_to_dot_data(getRawGstBin(), details),
+    &g_free
+  };
+  return std::string{data.get()};
+}
+
+void Bin::dumpDotFile(const std::string& name, GstDebugGraphDetails details)
+{
+  gst_debug_bin_to_dot_file(getRawGstBin(), details, name.c_str());
+}
+#endif
+
 SignalConnection Bin::connectSignalElementAdded(std::function<void(GstElementSPtr)> callback) const
 {
   return connectGobjectSignal<GstElementSPtr>("element-added", std::move(callback));
