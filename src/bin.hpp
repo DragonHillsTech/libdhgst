@@ -146,6 +146,27 @@ public:
    */
   void removeElement(Element& element);
 
+  /**
+   * @brief Describes the bin and its children as a graph in the dot format of Graphviz, e.g. to
+   * debug a pipeline that is built at runtime. Render it with "dot -Tsvg".
+   * @param details What the graph shows besides the elements and their links.
+   * @return The graph in dot format.
+   * @throws std::runtime_error if GStreamer was built without its debug system.
+   */
+  [[nodiscard]] std::string getDotData(GstDebugGraphDetails details = GST_DEBUG_GRAPH_SHOW_ALL);
+
+  /**
+   * @brief Writes getDotData() to "<GST_DEBUG_DUMP_DOT_DIR>/<name>.dot", like the graphs of
+   * gst-launch-1.0. The call can stay in production code: it does nothing unless the environment
+   * variable GST_DEBUG_DUMP_DOT_DIR was set before gst_init(), or if GStreamer was built without
+   * its debug system. Errors are not reported; GStreamer only logs a warning to its debug log.
+   * @param name A plain file name without the ".dot" extension; it is appended to the directory
+   * unchanged.
+   * @param details What the graph shows besides the elements and their links.
+   */
+  void
+  dumpDotFile(const std::string& name, GstDebugGraphDetails details = GST_DEBUG_GRAPH_SHOW_ALL);
+
   [[nodiscard]] SignalConnection
   connectSignalElementAdded(std::function<void(GstElementSPtr)> callback) const;
 

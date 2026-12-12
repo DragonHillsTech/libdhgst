@@ -9,12 +9,65 @@ BOOST_TEST_GLOBAL_FIXTURE(FatalGlibCriticals);
 #include <gst/gst.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <iterator>
 #include <memory>
+#include <regex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 using namespace dh::gst;
+
+constexpr const char* dotDumpDirectoryVariable{"GST_DEBUG_DUMP_DOT_DIR"};
+
+/**
+ * @brief Creates a new temporary directory for dumpDotFile().
+ */
+std::filesystem::path createDotDumpDirectory()
+{
+  GError* rawError{nullptr};
+  gchar* rawPath{g_dir_make_tmp("libdhgst_test_bin-XXXXXX", &rawError)};
+  const auto error{makeGlibSharedPtr(rawError, TransferType::full)};
+  if (!rawPath)
+  {
+    throw std::runtime_error(std::string{"g_dir_make_tmp failed: "} + error->message);
+  }
+  const std::unique_ptr<gchar, decltype(&g_free)> path{rawPath, &g_free};
+  return std::filesystem::path{path.get()};
+}
+
+/**
+ * @brief Points GST_DEBUG_DUMP_DOT_DIR to a temporary directory, removed again at the end.
+ * A global fixture, because gst_init reads the variable only once, before the first test case.
+ */
+class DotDumpDirectory
+{
+public:
+  DotDumpDirectory()
+  {
+    g_setenv(dotDumpDirectoryVariable, directory.c_str(), TRUE);
+  }
+
+  ~DotDumpDirectory()
+  {
+    // the throwing overload would terminate the test binary from a destructor
+    std::error_code error;
+    std::filesystem::remove_all(directory, error);
+  }
+
+  DotDumpDirectory(const DotDumpDirectory&) = delete;
+  DotDumpDirectory& operator=(const DotDumpDirectory&) = delete;
+  DotDumpDirectory(DotDumpDirectory&&) = delete;
+  DotDumpDirectory& operator=(DotDumpDirectory&&) = delete;
+
+  const std::filesystem::path directory{createDotDumpDirectory()};
+};
+
+BOOST_TEST_GLOBAL_FIXTURE(DotDumpDirectory);
 
 /**
  * @brief Test fixture for setting up and tearing down the test environment for Element class.
@@ -282,6 +335,65 @@ BOOST_FIXTURE_TEST_CASE(ByInterfaceExcludesTheBinItself, BinTest)
   const auto found{bin->getElementByInterface(GST_TYPE_CHILD_PROXY)};
   BOOST_REQUIRE(found);
   BOOST_CHECK_EQUAL(found->getGstElement(), childBin->getGstElement());
+}
+
+std::string readFile(const std::filesystem::path& path)
+{
+  std::ifstream file{path, std::ios::binary};
+  return std::string{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+}
+
+/**
+ * @brief A bin with a fakesrc named "source" linked to a fakesink named "sink".
+ */
+std::shared_ptr<Bin> makeLinkedBin()
+{
+  const auto bin{Bin::create("bin1")};
+  const auto source{makeElement("fakesrc", "source")};
+  const auto sink{makeElement("fakesink", "sink")};
+  bin->addElement(*source);
+  bin->addElement(*sink);
+  source->link(*sink);
+  return bin;
+}
+
+BOOST_FIXTURE_TEST_CASE(GetDotDataDescribesChildren, BinTest)
+{
+  const auto bin{makeLinkedBin()};
+
+  const std::string data{bin->getDotData()};
+  BOOST_CHECK_EQUAL(data.rfind("digraph", 0), 0);
+  // the element labels start with "<type name>\n<element name>\n", the state and more follow
+  BOOST_CHECK_NE(data.find(R"(label="GstFakeSrc\nsource\n)"), std::string::npos);
+  BOOST_CHECK_NE(data.find(R"(label="GstFakeSink\nsink\n)"), std::string::npos);
+  // the link from the src pad of source to the sink pad of sink
+  // older GStreamer versions, e.g. 1.20, name the nodes without the "node_" prefix
+  const std::regex link{
+    R"((node_)?source_\w+_(node_)?src_\w+ -> (node_)?sink_\w+_(node_)?sink_\w+)"
+  };
+  BOOST_CHECK(std::regex_search(data, link));
+}
+
+BOOST_FIXTURE_TEST_CASE(GetDotDataUsesDetails, BinTest)
+{
+  const auto bin{makeLinkedBin()};
+
+  BOOST_CHECK_NE(
+    bin->getDotData(GST_DEBUG_GRAPH_SHOW_MEDIA_TYPE),
+    bin->getDotData(GST_DEBUG_GRAPH_SHOW_VERBOSE)
+  );
+}
+
+BOOST_FIXTURE_TEST_CASE(DumpDotFileWritesToDumpDirectory, BinTest)
+{
+  const auto bin{makeLinkedBin()};
+  const char* dumpDirectory{g_getenv(dotDumpDirectoryVariable)};
+  BOOST_REQUIRE(dumpDirectory);
+  const std::filesystem::path file{std::filesystem::path{dumpDirectory} / "dump_test.dot"};
+
+  bin->dumpDotFile("dump_test", GST_DEBUG_GRAPH_SHOW_MEDIA_TYPE);
+  BOOST_REQUIRE(std::filesystem::exists(file));
+  BOOST_CHECK_EQUAL(readFile(file), bin->getDotData(GST_DEBUG_GRAPH_SHOW_MEDIA_TYPE));
 }
 
 BOOST_FIXTURE_TEST_CASE(FromDescriptionValidPipeline, BinTest)
