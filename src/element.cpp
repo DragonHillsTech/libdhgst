@@ -178,6 +178,57 @@ GstPadSPtr Element::getStaticPad(const std::string& name)
   );
 }
 
+GstPadSPtr Element::requestPad(const std::string& name)
+{
+  // GStreamer only logs a critical for a taken name, the behaviour is undefined
+  if (getStaticPad(name))
+  {
+    throw std::invalid_argument("Element " + getName() + " already has a pad named '" + name + "'");
+  }
+  // gst_element_request_pad_simple / gst_element_get_request_pad: transfer full, nullable
+#if GST_CHECK_VERSION(1, 20, 0)
+  GstPadSPtr pad{makeGstSharedPtr(
+    gst_element_request_pad_simple(getRawGstElement(), name.c_str()),
+    TransferType::full
+  )};
+#else
+  GstPadSPtr pad{makeGstSharedPtr(
+    gst_element_get_request_pad(getRawGstElement(), name.c_str()),
+    TransferType::full
+  )};
+#endif
+  if (!pad)
+  {
+    throw std::runtime_error("Element " + getName() + " cannot provide request pad '" + name + "'");
+  }
+  return pad;
+}
+
+void Element::releaseRequestPad(const GstPadSPtr& pad)
+{
+  if (!pad)
+  {
+    throw std::invalid_argument("releaseRequestPad: pad must not be nullptr");
+  }
+  // gst_element_release_request_pad only logs a critical for these
+  if (GST_PAD_PARENT(pad.get()) != getRawGstElement())
+  {
+    throw std::invalid_argument(
+      std::string("releaseRequestPad: pad '") + GST_PAD_NAME(pad.get())
+      + "' is not a pad of element " + getName()
+    );
+  }
+  const GstPadTemplate* padTemplate{GST_PAD_PAD_TEMPLATE(pad.get())};
+  if (padTemplate && GST_PAD_TEMPLATE_PRESENCE(padTemplate) != GST_PAD_REQUEST)
+  {
+    throw std::invalid_argument(
+      std::string("releaseRequestPad: pad '") + GST_PAD_NAME(pad.get())
+      + "' is not a request pad of element " + getName()
+    );
+  }
+  gst_element_release_request_pad(getRawGstElement(), pad.get());
+}
+
 Element& Element::link(Element& other)
 {
   if (!gst_element_link(getRawGstElement(), other.getRawGstElement()))

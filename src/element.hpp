@@ -137,6 +137,25 @@ public:
   [[nodiscard]] GstPadSPtr getStaticPad(const std::string& name);
 
   /**
+   * @brief Requests a new pad, e.g. "src_%u" or "src_3" of a tee.
+   * Release it with releaseRequestPad() when it is no longer needed.
+   * @param name A request pad template name or a concrete pad name.
+   * @return The new pad, never nullptr.
+   * @throws std::invalid_argument if the element already has a pad with that name.
+   * @throws std::runtime_error if the element cannot provide the pad.
+   */
+  [[nodiscard]] GstPadSPtr requestPad(const std::string& name);
+
+  /**
+   * @brief Releases a pad obtained with requestPad().
+   * @param pad The pad to release. The element drops its reference, the pad stays valid as long
+   * as the caller holds it.
+   * @throws std::invalid_argument if pad is nullptr, not a pad of this element, or created from a
+   *         template that is not a request template.
+   */
+  void releaseRequestPad(const GstPadSPtr& pad);
+
+  /**
    * @brief Links this element with another element.
    * @param other The Element to link with.
    * @return Reference to the other Element for chaining: a->link(b).link(c)
