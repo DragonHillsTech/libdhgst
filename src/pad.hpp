@@ -80,8 +80,30 @@ public:
    */
   [[nodiscard]] std::shared_ptr<Element> getParentElement() const;
 
+  /**
+   * @brief Links this source pad with a sink pad.
+   * @param sinkPad The sink pad to link with.
+   * @throws std::invalid_argument if this is not a source pad or sinkPad is not a sink pad.
+   * @throws std::runtime_error if GStreamer refuses the link, e.g. because one of the pads is
+   *         already linked, the caps are incompatible or the parent elements are not in the same
+   *         bin. The message contains the reason.
+   */
+  void link(Pad& sinkPad);
+
+  /**
+   * @brief Unlinks this source pad from a sink pad.
+   * @param sinkPad The sink pad this pad is linked with.
+   * @throws std::invalid_argument if this is not a source pad or sinkPad is not a sink pad.
+   * @throws std::logic_error if the pads are not linked with each other. std::invalid_argument is
+   *         a std::logic_error too: catch it first to tell the cases apart.
+   */
+  void unlink(Pad& sinkPad);
+
+  [[nodiscard]] bool isLinked() const;
+
 private:
   [[nodiscard]] const GstPad* getRawGstPad() const;
+  [[nodiscard]] GstPad* getRawGstPad();
 };
 
 } // namespace dh::gst

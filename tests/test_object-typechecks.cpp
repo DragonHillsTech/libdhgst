@@ -3,6 +3,7 @@
 #include "bus.hpp"
 #include "element.hpp"
 #include "elementfactory.hpp"
+#include "pad.hpp"
 #include "pipeline.hpp"
 #include "pluginfeature.hpp"
 
@@ -116,6 +117,25 @@ BOOST_FIXTURE_TEST_CASE(BusRejectsNonBus, ObjectTypeChecksTest)
   );
   BOOST_CHECK_THROW(
     (void)Bus::create(makeGstSharedPtr(reinterpret_cast<GstBus*>(fakesrc), TransferType::none)),
+    std::invalid_argument
+  );
+  BOOST_CHECK_EQUAL(refCount(fakesrc), baseline);
+
+  gst_object_unref(fakesrc);
+}
+
+BOOST_FIXTURE_TEST_CASE(PadRejectsNonPad, ObjectTypeChecksTest)
+{
+  GstElement* fakesrc = makeSunkElement("fakesrc");
+  BOOST_REQUIRE(fakesrc);
+  const int baseline = refCount(fakesrc);
+
+  BOOST_CHECK_THROW(
+    (void)Pad::create(reinterpret_cast<GstPad*>(fakesrc), TransferType::none),
+    std::invalid_argument
+  );
+  BOOST_CHECK_THROW(
+    (void)Pad::create(makeGstSharedPtr(reinterpret_cast<GstPad*>(fakesrc), TransferType::none)),
     std::invalid_argument
   );
   BOOST_CHECK_EQUAL(refCount(fakesrc), baseline);

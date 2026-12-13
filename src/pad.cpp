@@ -27,9 +27,41 @@
 
 // std
 #include <memory>
+#include <stdexcept>
+#include <string>
 
 namespace dh::gst
 {
+
+namespace
+{
+
+/**
+ * @brief "element.pad" for error messages, only the pad name if the pad has no parent element.
+ */
+std::string describePad(const Pad& pad)
+{
+  const auto parent{pad.getParentElement()};
+  return parent ? parent->getName() + "." + pad.getName() : pad.getName();
+}
+
+/**
+ * @brief gst_pad_link() and gst_pad_unlink() only log a critical for wrong directions.
+ * @throws std::invalid_argument if sourcePad is not a source pad or sinkPad is not a sink pad.
+ */
+void requireLinkDirections(const Pad& sourcePad, const Pad& sinkPad, const std::string& function)
+{
+  if (sourcePad.getDirection() != GST_PAD_SRC)
+  {
+    throw std::invalid_argument(function + ": " + describePad(sourcePad) + " is not a source pad");
+  }
+  if (sinkPad.getDirection() != GST_PAD_SINK)
+  {
+    throw std::invalid_argument(function + ": " + describePad(sinkPad) + " is not a sink pad");
+  }
+}
+
+} // namespace
 
 Pad::Pad(const GstPadSPtr& gstPad)
   : Object{GST_OBJECT_CAST(gstPad.get()), TransferType::none}
@@ -96,7 +128,42 @@ std::shared_ptr<Element> Pad::getParentElement() const
   return Element::create(parent, TransferType::full);
 }
 
+void Pad::link(Pad& sinkPad)
+{
+  requireLinkDirections(*this, sinkPad, "link");
+  const GstPadLinkReturn result{gst_pad_link(getRawGstPad(), sinkPad.getRawGstPad())};
+  if (result != GST_PAD_LINK_OK)
+  {
+    throw std::runtime_error(
+      "Failed to link pads " + describePad(*this) + " -> " + describePad(sinkPad) + ": "
+      + gst_pad_link_get_name(result)
+    );
+  }
+}
+
+void Pad::unlink(Pad& sinkPad)
+{
+  requireLinkDirections(*this, sinkPad, "unlink");
+  if (!gst_pad_unlink(getRawGstPad(), sinkPad.getRawGstPad()))
+  {
+    throw std::logic_error(
+      "unlink: pads " + describePad(*this) + " and " + describePad(sinkPad)
+      + " are not linked with each other"
+    );
+  }
+}
+
+bool Pad::isLinked() const
+{
+  return gst_pad_is_linked(const_cast<GstPad*>(getRawGstPad()));
+}
+
 const GstPad* Pad::getRawGstPad() const
+{
+  return GST_PAD_CAST(getRawGstObject());
+}
+
+GstPad* Pad::getRawGstPad()
 {
   return GST_PAD_CAST(getRawGstObject());
 }

@@ -45,6 +45,7 @@ set(SOURCES
   src/helpers.cpp
   src/messageparser.cpp
   src/object.cpp
+  src/pad.cpp
   src/pluginfeature.cpp
   src/pipeline.cpp
   src/signalconnection.cpp
@@ -62,6 +63,7 @@ set(HEADERS
   src/helpers.hpp
   src/object.hpp
   src/objecttraits.hpp
+  src/pad.hpp
   src/messageparser.hpp
   src/pipeline.hpp
   src/pluginfeature.hpp

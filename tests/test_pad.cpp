@@ -18,6 +18,8 @@ BOOST_TEST_GLOBAL_FIXTURE(FatalGlibWarnings);
 
 #include <gst/gst.h>
 
+#include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -32,6 +34,21 @@ constexpr GstClockTime prerollLimit{5 * GST_SECOND};
 int refCount(gpointer object)
 {
   return GST_OBJECT_REFCOUNT_VALUE(object);
+}
+
+std::shared_ptr<Pad> makePad(const char* name, GstPadDirection direction)
+{
+  // gst_pad_new: transfer floating
+  return Pad::create(gst_pad_new(name, direction), TransferType::floating);
+}
+
+/// predicate for BOOST_CHECK_EXCEPTION: the exception message contains text
+auto messageContains(const std::string& text)
+{
+  return [text](const std::exception& exception) -> bool
+  {
+    return std::string{exception.what()}.find(text) != std::string::npos;
+  };
 }
 
 } // namespace
@@ -196,4 +213,181 @@ BOOST_FIXTURE_TEST_CASE(GetParentElementIsNullForInternalPadOfGhostPad, PadTest)
   const auto ghostParent{Pad::create(ghostPad, TransferType::none)->getParentElement()};
   BOOST_REQUIRE(ghostParent);
   BOOST_CHECK_EQUAL(ghostParent->getGstElement().get(), bin->getGstElement().get());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkAndUnlink, PadTest)
+{
+  const auto sourcePad{makePad("src", GST_PAD_SRC)};
+  const auto sinkPad{makePad("sink", GST_PAD_SINK)};
+  BOOST_CHECK(!sourcePad->isLinked());
+  BOOST_CHECK(!sinkPad->isLinked());
+
+  sourcePad->link(*sinkPad);
+  BOOST_CHECK(sourcePad->isLinked());
+  BOOST_CHECK(sinkPad->isLinked());
+  const auto peer{sourcePad->getPeer()};
+  BOOST_REQUIRE(peer);
+  BOOST_CHECK_EQUAL(peer->getGstPad().get(), sinkPad->getGstPad().get());
+  const auto sinkPeer{sinkPad->getPeer()};
+  BOOST_REQUIRE(sinkPeer);
+  BOOST_CHECK_EQUAL(sinkPeer->getGstPad().get(), sourcePad->getGstPad().get());
+
+  sourcePad->unlink(*sinkPad);
+  BOOST_CHECK(!sourcePad->isLinked());
+  BOOST_CHECK(!sinkPad->isLinked());
+  BOOST_CHECK(!sourcePad->getPeer());
+  BOOST_CHECK(!sinkPad->getPeer());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkElementPadsInSameBin, PadTest)
+{
+  const auto pipeline{Pipeline::create("test_pipeline")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  pipeline->addElement(*source);
+  pipeline->addElement(*sink);
+  const auto sourcePad{Pad::create(source->getStaticPad("src"))};
+  const auto sinkPad{Pad::create(sink->getStaticPad("sink"))};
+
+  sourcePad->link(*sinkPad);
+  BOOST_CHECK(sourcePad->isLinked());
+  BOOST_CHECK(sinkPad->isLinked());
+
+  // the message names the elements of the pads
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->link(*sinkPad),
+    std::runtime_error,
+    messageContains("test_source.src -> test_sink.sink: was linked")
+  );
+
+  sourcePad->unlink(*sinkPad);
+  BOOST_CHECK(!sourcePad->isLinked());
+  BOOST_CHECK(!sinkPad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkThrowsForWrongDirections, PadTest)
+{
+  // GStreamer only logs a critical, which FatalGlibWarnings would turn into an abort
+  const auto sourcePad{makePad("src", GST_PAD_SRC)};
+  const auto otherSourcePad{makePad("other_src", GST_PAD_SRC)};
+  const auto sinkPad{makePad("sink", GST_PAD_SINK)};
+
+  BOOST_CHECK_EXCEPTION(
+    sinkPad->link(*sourcePad),
+    std::invalid_argument,
+    messageContains("link: sink is not a source pad")
+  );
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->link(*otherSourcePad),
+    std::invalid_argument,
+    messageContains("link: other_src is not a sink pad")
+  );
+  BOOST_CHECK(!sourcePad->isLinked());
+  BOOST_CHECK(!otherSourcePad->isLinked());
+  BOOST_CHECK(!sinkPad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkThrowsIfSourcePadIsAlreadyLinked, PadTest)
+{
+  const auto sourcePad{makePad("src", GST_PAD_SRC)};
+  const auto sinkPad{makePad("sink", GST_PAD_SINK)};
+  const auto otherSinkPad{makePad("other_sink", GST_PAD_SINK)};
+  sourcePad->link(*sinkPad);
+
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->link(*otherSinkPad),
+    std::runtime_error,
+    messageContains("src -> other_sink: was linked")
+  );
+  BOOST_CHECK(!otherSinkPad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkThrowsIfSinkPadIsAlreadyLinked, PadTest)
+{
+  const auto sourcePad{makePad("src", GST_PAD_SRC)};
+  const auto otherSourcePad{makePad("other_src", GST_PAD_SRC)};
+  const auto sinkPad{makePad("sink", GST_PAD_SINK)};
+  sourcePad->link(*sinkPad);
+
+  BOOST_CHECK_EXCEPTION(
+    otherSourcePad->link(*sinkPad),
+    std::runtime_error,
+    messageContains("other_src -> sink: was linked")
+  );
+  BOOST_CHECK(!otherSourcePad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkThrowsForIncompatibleCaps, PadTest)
+{
+  const auto source{ElementFactory::makeElement("audiotestsrc", "test_source")};
+  const auto converter{ElementFactory::makeElement("videoconvert", "test_converter")};
+  const auto sourcePad{Pad::create(source->getStaticPad("src"))};
+  const auto sinkPad{Pad::create(converter->getStaticPad("sink"))};
+
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->link(*sinkPad),
+    std::runtime_error,
+    messageContains("test_source.src -> test_converter.sink: no common format")
+  );
+  BOOST_CHECK(!sourcePad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(LinkThrowsForElementsInDifferentBins, PadTest)
+{
+  const auto bin{Bin::create("test_bin")};
+  const auto otherBin{Bin::create("other_bin")};
+  const auto source{ElementFactory::makeElement("fakesrc", "test_source")};
+  const auto sink{ElementFactory::makeElement("fakesink", "test_sink")};
+  bin->addElement(*source);
+  otherBin->addElement(*sink);
+  const auto sourcePad{Pad::create(source->getStaticPad("src"))};
+  const auto sinkPad{Pad::create(sink->getStaticPad("sink"))};
+
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->link(*sinkPad),
+    std::runtime_error,
+    messageContains("wrong hierarchy")
+  );
+  BOOST_CHECK(!sourcePad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(UnlinkThrowsForWrongDirections, PadTest)
+{
+  const auto sourcePad{makePad("src", GST_PAD_SRC)};
+  const auto sinkPad{makePad("sink", GST_PAD_SINK)};
+  sourcePad->link(*sinkPad);
+
+  BOOST_CHECK_EXCEPTION(
+    sinkPad->unlink(*sourcePad),
+    std::invalid_argument,
+    messageContains("unlink: sink is not a source pad")
+  );
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->unlink(*sourcePad),
+    std::invalid_argument,
+    messageContains("unlink: src is not a sink pad")
+  );
+  BOOST_CHECK(sourcePad->isLinked());
+}
+
+BOOST_FIXTURE_TEST_CASE(UnlinkThrowsIfNotLinkedWithEachOther, PadTest)
+{
+  const auto sourcePad{makePad("src", GST_PAD_SRC)};
+  const auto sinkPad{makePad("sink", GST_PAD_SINK)};
+  const auto otherSinkPad{makePad("other_sink", GST_PAD_SINK)};
+
+  // std::invalid_argument is a std::logic_error too, so check the message
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->unlink(*sinkPad),
+    std::logic_error,
+    messageContains("src and sink are not linked with each other")
+  );
+
+  sourcePad->link(*sinkPad);
+  BOOST_CHECK_EXCEPTION(
+    sourcePad->unlink(*otherSinkPad),
+    std::logic_error,
+    messageContains("src and other_sink are not linked with each other")
+  );
+  BOOST_CHECK(sourcePad->isLinked()); // the existing link stays
 }
